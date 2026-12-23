@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101c27">
+<title>Ruletero · Observador del rotor</title>
+<style>
+*{box-sizing:border-box}body{background:#101c27;color:#edf5fa;font:17px system-ui;margin:0}main{max-width:640px;margin:auto;padding:16px}h1{font-size:1.45rem;margin:0 0 14px}section,details{background:#1b2c3a;border-radius:12px;margin:12px 0;padding:14px}label{display:grid;gap:5px;margin:8px 0}input,select,button,textarea{font:inherit;color:inherit;border:1px solid #688396;border-radius:8px;background:#223c50;padding:10px;min-height:46px}textarea{width:100%}button{cursor:pointer}button:disabled{opacity:.42;cursor:default}#turn{width:100%;min-height:100px;background:#bcebd8;color:#102820;font-size:1.7rem;font-weight:750}#readout{font-variant-numeric:tabular-nums;font-size:1.05rem;margin:0 0 12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.wide{width:100%;margin-top:8px}small{display:block;margin:8px 0;color:#bdceda}button,summary{touch-action:manipulation}#status{min-height:1.4em}
+</style>
+</head>
+<body><main>
+<h1>Ruletero · Observador del rotor</h1>
+<label>Máquina o sesión <input id="machine" value="R1-Bar" maxlength="80"></label>
+<section>
+<p id="readout" aria-live="polite"></p>
+<button id="turn">Paso del 00</button>
+<small>Usa una marca fija. Pulsa cada vez que el 00 la cruce. Cuenta cruces completos de la marca, aunque el primer tramo desde el arranque sea parcial.</small>
+<div class="grid">
+<button data-mark="arranque">Arrancó</button>
+<button data-mark="lanzamiento">Soltó la bola</button>
+<button data-mark="caida">Cayó la bola</button>
+<button data-mark="reposo">Rotor detenido</button>
+</div>
+<button id="undo" class="wide">Deshacer último toque</button>
+</section>
+<details id="fields"><summary>Bolsillos y observaciones</summary>
+<div class="grid">
+<label>Resultado anterior <select id="prev"></select></label>
+<label>Resultado nuevo <select id="result"></select></label>
+<label>Bolsillo en la marca al arrancar <select id="startPocket"></select></label>
+<label>Bolsillo en la marca al soltar la bola <select id="launchPocket"></select></label>
+<label>Bolsillo en la marca al detenerse <select id="stopPocket"></select></label>
+<label>Sentido del rotor, visto desde arriba <select id="direction"><option value="">Sin registrar</option><option>Horario</option><option>Antihorario</option></select></label>
+</div>
+<label>Notas <textarea id="notes" rows="2" placeholder="Reinicio, visibilidad, toque dudoso…"></textarea></label>
+</details>
+<div class="grid">
+<button id="save">Guardar giro</button>
+<button id="export">Exportar JSON</button>
+</div>
+<p id="status" role="status"></p>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const storageKey = 'ruletero-observador-rotor-v1';
+const phases = ['arranque','lanzamiento','caida','reposo'];
+const names = ['En vacío','Con bola','Frenado'];
+const ids = ['prev','result','startPocket','launchPocket','stopPocket','direction','notes'];
+let state = {machine:'R1-Bar',fields:{},events:[],spins:[]};
+let storageOK = true;
+try {
+  const saved = localStorage.getItem(storageKey);
+  if (saved) state = JSON.parse(saved);
+} catch { storageOK = false; }
+function persist() {
+  try { localStorage.setItem(storageKey,JSON.stringify(state)); storageOK=true; }
+  catch { storageOK=false; }
+}
+function status(extra='') {
+  $('status').textContent = [
+    extra, state.spins.length+' giros guardados.',
+    storageOK ? '' : 'Guardado local no disponible. Exporta el JSON antes de cerrar.'
+  ].filter(Boolean).join(' ');
+}
+const markButtons = [...document.querySelectorAll('[data-mark]')];
+function phaseOf(events) {
+  return events.filter(e=>e.type!=='cruce_00').length;
+}
+function read(events) {
+  const count = [0,0,0];
+  let phase = -1;
+  for (const event of events) {
+    if (event.type === 'cruce_00' && phase >= 0 && phase < 3) count[phase]++;
+    else if (event.type !== 'cruce_00') phase = phases.indexOf(event.type);
+  }
+  return count;
+}
+function add(type) {
+  const stage=phaseOf(state.events);
+  if (type === 'cruce_00' ? stage<1 || stage>3 : phases[stage]!==type) return;
+  state.events.push({type,utc:new Date().toISOString()});
+  if (type==='reposo') $('fields').open=true;
+  persist(); render();
+}
+function render() {
+  const stage=phaseOf(state.events);
+  const count=read(state.events);
+  $('readout').textContent=names.map((n,i)=>n+' '+count[i]).join(' · ');
+  $('turn').disabled=stage<1||stage>3;
+  markButtons.forEach((b,i)=>{b.disabled=stage!==i;});
+  $('undo').disabled=!state.events.length;
+  $('save').disabled=stage!==4||!state.fields.result;
+  status();
+}
+for (const id of ['prev','result','startPocket','launchPocket','stopPocket']) {
+  $(id).add(new Option('Sin registrar',''));
+  for (const n of ['0','00',...Array.from({length:36},(_,i)=>String(i+1))]) $(id).add(new Option(n,n));
+}
+function showFields() {
+  $('machine').value=state.machine;
+  for (const id of ids) $(id).value=state.fields[id]||'';
+}
+for (const id of ids) $(id).addEventListener('input',()=>{
+  state.fields[id]=$(id).value; persist(); render();
+});
+$('machine').addEventListener('input',()=>{state.machine=$('machine').value;persist();});
+markButtons.forEach(b=>b.addEventListener('click',()=>add(b.dataset.mark)));
+$('turn').onclick=()=>add('cruce_00');
+$('undo').onclick=()=>{state.events.pop();persist();render();};
+$('save').onclick=()=>{
+  if(phaseOf(state.events)!==4||!state.fields.result) return;
+  state.spins.push({
+    giro:state.spins.length+1,maquina:state.machine.trim(),
+    ...state.fields,cruces_00: Object.fromEntries(names.map((n,i)=>[n,read(state.events)[i]])),
+    eventos:state.events
+  });
+  state.fields={prev:state.fields.result,direction:state.fields.direction||''};
+  state.events=[];persist();showFields();$('fields').open=false;render();status('Giro guardado.');
+};
+$('export').onclick=()=>{
+  const data={formato:'ruletero-observador-rotor-1',exportado_utc:new Date().toISOString(),
+    referencia:'cruce del 00 por una marca fija',giros:state.spins,
+    borrador:{maquina:state.machine,campos:state.fields,eventos:state.events}};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  const link=document.createElement('a');link.href=url;
+  link.download='RULETERO_rotor_'+new Date().toISOString().slice(0,10)+'.json';
+  link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+showFields();render();
+</script>
+</body>
+</html>
