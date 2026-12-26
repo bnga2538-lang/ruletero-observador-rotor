@@ -18,9 +18,9 @@ button, input {
 button { cursor: pointer; touch-action: manipulation; }
 button:disabled { opacity: .42; cursor: default; }
 #readout { margin: 0 0 7px; font-variant-numeric: tabular-nums; font-weight: 650; }
-#turn, #land { width: 100%; font-weight: 750; }
-#turn { min-height: 76px; background: #bcebd8; color: #102820; font-size: 1.55rem; }
-#land { margin-top: 6px; min-height: 48px; }
+#turn { width: 100%; min-height: 76px; background: #bcebd8; color: #102820; font-size: 1.55rem; font-weight: 750; }
+#marks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+#marks button { min-height: 48px; font-weight: 700; }
 h2 { margin: 0 0 4px; font-size: 1rem; }
 #prompt { margin: 0 0 7px; color: #c9dbe7; font-size: .9rem; }
 #numbers { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
@@ -38,7 +38,10 @@ details p { margin: 8px 0 0; }
   <section aria-label="Marcas del giro">
     <p id="readout"></p>
     <button id="turn" type="button">Paso del 00</button>
-    <button id="land" type="button">Bola embolsillada</button>
+    <div id="marks">
+      <button id="launch" type="button">Salió la bola</button>
+      <button id="land" type="button">Bola embolsillada</button>
+    </div>
   </section>
   <section aria-labelledby="resultTitle">
     <h2 id="resultTitle">Número ganador</h2>
@@ -54,7 +57,7 @@ details p { margin: 8px 0 0; }
   <details>
     <summary>Máquina y referencia</summary>
     <label>Máquina o sesión <input id="machine" value="R1-Bar" maxlength="80"></label>
-    <p>Rueda americana. Con el rotor en reposo, toca el número ganador para fijar la referencia del ciclo siguiente. Pulsa <strong>Paso del 00</strong> al cruzar una marca fija y <strong>Bola embolsillada</strong> cuando la bola quede en su bolsillo.</p>
+    <p>Rueda americana. Con el rotor en reposo, toca el número ganador para fijar la referencia del ciclo siguiente. Pulsa <strong>Paso del 00</strong> al cruzar una marca fija. Al oír «Hagan sus apuestas», toca <strong>Salió la bola</strong>. Marca <strong>Bola embolsillada</strong> cuando la bola quede en su bolsillo.</p>
   </details>
 </main>
 <script>
@@ -64,6 +67,7 @@ const $ = id => document.getElementById(id);
 const storageKey = 'ruletero-observador-rotor-v2';
 const previousStorageKey = 'ruletero-observador-rotor-v1';
 const method = 'arranque_por_numero';
+const countCrossings = events => events.filter(event => event.type === 'cruce_00').length;
 const wheel = [
   '0', '28', '9', '26', '30', '11', '7', '20', '32', '17', '5', '22', '34',
   '15', '3', '24', '36', '13', '1', '00', '27', '10', '25', '29', '12', '8',
@@ -109,14 +113,16 @@ function persist() {
 
 function render() {
   const current = state.current;
+  const launched = current?.eventos.some(event => event.type === 'lanzamiento');
   const landed = current?.eventos.some(event => event.type === 'caida');
-  const count = current?.eventos.filter(event => event.type === 'cruce_00').length ?? 0;
+  const count = current ? countCrossings(current.eventos) : 0;
   $('readout').textContent = current
     ? `Anterior ${current.prev} · Partida estimada ${current.startPocket} · Cruces ${count}`
     : 'Esperando el primer número';
   $('prompt').textContent = current
     ? (landed ? 'En reposo, toca el número ganador.' : 'Marca cuando la bola quede en su bolsillo.')
     : 'En reposo, toca el último número ganador.';
+  $('launch').disabled = !current || launched || landed;
   $('land').disabled = !current || landed;
   $('turn').disabled = $('undo').disabled = $('reset').disabled = !current;
   const savedHere = state.spins.filter(spin =>
@@ -132,10 +138,12 @@ function recordNumber(result) {
   const utc = new Date().toISOString();
   const current = state.current;
   if (current) {
-    const landing = current.eventos.findIndex(event => event.type === 'caida');
-    const crossings = current.eventos.filter(event => event.type === 'cruce_00').length;
-    const beforeLanding = landing < 0 ? null
-      : current.eventos.slice(0, landing).filter(event => event.type === 'cruce_00').length;
+    const events = current.eventos;
+    const launch = events.findIndex(event => event.type === 'lanzamiento');
+    const landing = events.findIndex(event => event.type === 'caida');
+    const crossings = countCrossings(events);
+    const beforeLaunch = launch < 0 ? null : countCrossings(events.slice(0, launch));
+    const beforeLanding = landing < 0 ? null : countCrossings(events.slice(0, landing));
     state.spins.push({
       giro: state.spins.length + 1,
       ...current,
@@ -143,6 +151,9 @@ function recordNumber(result) {
       caida_marcada: landing >= 0,
       cruces_00: {
         total: crossings,
+        antes_lanzamiento: beforeLaunch,
+        entre_lanzamiento_y_embolsillada: beforeLaunch === null || beforeLanding === null
+          ? null : beforeLanding - beforeLaunch,
         antes_embolsillada: beforeLanding,
         despues_embolsillada: beforeLanding === null ? null : crossings - beforeLanding
       },
@@ -166,8 +177,11 @@ function recordNumber(result) {
 
 function addMark(type) {
   const current = state.current;
-  if (!current || (type === 'caida' && current.eventos.some(event => event.type === 'caida'))) return;
-  current.eventos.push({ type, utc: new Date().toISOString() });
+  if (!current) return;
+  if (type !== 'cruce_00' && current.eventos.some(event => event.type === type || event.type === 'caida')) return;
+  const event = { type, utc: new Date().toISOString() };
+  if (type === 'lanzamiento') event.origen = 'toque_al_aviso_hagan_sus_apuestas';
+  current.eventos.push(event);
   persist();
   render();
 }
@@ -218,6 +232,7 @@ for (const number of ['0', '00', ...Array.from({ length: 36 }, (_, i) => String(
 }
 
 $('turn').onclick = () => addMark('cruce_00');
+$('launch').onclick = () => addMark('lanzamiento');
 $('land').onclick = () => addMark('caida');
 $('undo').onclick = undo;
 $('reset').onclick = newObservation;
