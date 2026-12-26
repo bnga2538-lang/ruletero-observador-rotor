@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101c27">
+<title>Ruletero · Observador del rotor</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #101c27; color: #edf5fa; font: 16px system-ui, sans-serif; }
+main { max-width: 640px; margin: auto; padding: 12px; }
+h1 { margin: 0 0 10px; font-size: 1.3rem; }
+section, details { background: #1b2c3a; border-radius: 12px; padding: 10px; margin-bottom: 8px; }
+button, input {
+  min-width: 0; min-height: 44px; padding: 6px 8px; border: 1px solid #688396;
+  border-radius: 8px; background: #223c50; color: inherit; font: inherit;
+}
+button { cursor: pointer; touch-action: manipulation; }
+button:disabled { opacity: .42; cursor: default; }
+#readout { margin: 0 0 7px; font-variant-numeric: tabular-nums; font-weight: 650; }
+#turn, #land { width: 100%; font-weight: 750; }
+#turn { min-height: 76px; background: #bcebd8; color: #102820; font-size: 1.55rem; }
+#land { margin-top: 6px; min-height: 48px; }
+h2 { margin: 0 0 4px; font-size: 1rem; }
+#prompt { margin: 0 0 7px; color: #c9dbe7; font-size: .9rem; }
+#numbers { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+#numbers button { font-size: 1.08rem; font-weight: 700; }
+#numbers .zero { grid-column: span 3; background: #146249; }
+#actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; font-size: .9rem; }
+#status { margin: 0 0 7px; color: #c9dbe7; font-size: .9rem; }
+label { display: grid; gap: 6px; margin: 8px 0 0; }
+details p { margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ruletero · Observador del rotor</h1>
+  <section aria-label="Marcas del giro">
+    <p id="readout"></p>
+    <button id="turn" type="button">Paso del 00</button>
+    <button id="land" type="button">Bola embolsillada</button>
+  </section>
+  <section aria-labelledby="resultTitle">
+    <h2 id="resultTitle">Número ganador</h2>
+    <p id="prompt"></p>
+    <div id="numbers" aria-label="Teclado de números ganadores"></div>
+  </section>
+  <div id="actions">
+    <button id="undo" type="button">Deshacer</button>
+    <button id="reset" type="button">Nueva observación</button>
+    <button id="export" type="button">Exportar JSON</button>
+  </div>
+  <p id="status" role="status"></p>
+  <details>
+    <summary>Máquina y referencia</summary>
+    <label>Máquina o sesión <input id="machine" value="R1-Bar" maxlength="80"></label>
+    <p>Rueda americana. Con el rotor en reposo, toca el número ganador para fijar la referencia del ciclo siguiente. Pulsa <strong>Paso del 00</strong> al cruzar una marca fija y <strong>Bola embolsillada</strong> cuando la bola quede en su bolsillo.</p>
+  </details>
+</main>
+<script>
+'use strict';
+
+const $ = id => document.getElementById(id);
+const storageKey = 'ruletero-observador-rotor-v2';
+const previousStorageKey = 'ruletero-observador-rotor-v1';
+const method = 'arranque_por_numero';
+const wheel = [
+  '0', '28', '9', '26', '30', '11', '7', '20', '32', '17', '5', '22', '34',
+  '15', '3', '24', '36', '13', '1', '00', '27', '10', '25', '29', '12', '8',
+  '19', '31', '18', '6', '21', '33', '16', '4', '23', '35', '14', '2'
+];
+const state = {
+  machine: 'R1-Bar',
+  observation: 1,
+  current: null,
+  spins: [],
+  interrupted: [],
+  previousDraft: null
+};
+let storageOK = true;
+
+try {
+  const saved = localStorage.getItem(storageKey);
+  if (saved) {
+    Object.assign(state, JSON.parse(saved));
+    if (state.current) state.current.observacion ??= state.observation;
+  } else {
+    const old = JSON.parse(localStorage.getItem(previousStorageKey));
+    if (old) {
+      state.machine = old.machine || state.machine;
+      state.spins = old.spins || [];
+      if (old.events?.length || old.fields?.notes) {
+        state.previousDraft = { maquina: old.machine, campos: old.fields, eventos: old.events };
+      }
+    }
+  }
+} catch {
+  storageOK = false;
+}
+
+function persist() {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(state));
+    storageOK = true;
+  } catch {
+    storageOK = false;
+  }
+}
+
+function render() {
+  const current = state.current;
+  const landed = current?.eventos.some(event => event.type === 'caida');
+  const count = current?.eventos.filter(event => event.type === 'cruce_00').length ?? 0;
+  $('readout').textContent = current
+    ? `Anterior ${current.prev} · Partida estimada ${current.startPocket} · Cruces ${count}`
+    : 'Esperando el primer número';
+  $('prompt').textContent = current
+    ? (landed ? 'En reposo, toca el número ganador.' : 'Marca cuando la bola quede en su bolsillo.')
+    : 'En reposo, toca el último número ganador.';
+  $('land').disabled = !current || landed;
+  $('turn').disabled = $('undo').disabled = $('reset').disabled = !current;
+  const savedHere = state.spins.filter(spin =>
+    spin.metodo === method && (spin.observacion ?? 1) === state.observation
+  ).length;
+  $('status').textContent = [
+    `Observación ${state.observation} · Giros: ${savedHere} · Total guardado: ${state.spins.length}.`,
+    storageOK ? '' : 'Guardado local no disponible. Exporta el JSON antes de cerrar.'
+  ].filter(Boolean).join(' ');
+}
+
+function recordNumber(result) {
+  const utc = new Date().toISOString();
+  const current = state.current;
+  if (current) {
+    const landing = current.eventos.findIndex(event => event.type === 'caida');
+    const crossings = current.eventos.filter(event => event.type === 'cruce_00').length;
+    const beforeLanding = landing < 0 ? null
+      : current.eventos.slice(0, landing).filter(event => event.type === 'cruce_00').length;
+    state.spins.push({
+      giro: state.spins.length + 1,
+      ...current,
+      result,
+      caida_marcada: landing >= 0,
+      cruces_00: {
+        total: crossings,
+        antes_embolsillada: beforeLanding,
+        despues_embolsillada: beforeLanding === null ? null : crossings - beforeLanding
+      },
+      eventos: [...current.eventos, { type: 'resultado', utc, bolsillo: result, origen: 'toque_numero_en_reposo' }]
+    });
+  }
+  const index = wheel.indexOf(result);
+  state.current = {
+    metodo: method,
+    observacion: state.observation,
+    maquina: state.machine.trim() || 'R1-Bar',
+    prev: result,
+    startPocket: wheel[(index + wheel.length - 1) % wheel.length],
+    startPocketEstimado: true,
+    direction: 'Horario',
+    eventos: [{ type: 'reposo_referencia', utc, origen: 'toque_numero_en_reposo' }]
+  };
+  persist();
+  render();
+}
+
+function addMark(type) {
+  const current = state.current;
+  if (!current || (type === 'caida' && current.eventos.some(event => event.type === 'caida'))) return;
+  current.eventos.push({ type, utc: new Date().toISOString() });
+  persist();
+  render();
+}
+
+function undo() {
+  const current = state.current;
+  if (!current) return;
+  const previous = state.spins.at(-1);
+  if (current.eventos.length > 1) {
+    current.eventos.pop();
+  } else if (previous?.metodo === method
+    && (previous.observacion ?? 1) === state.observation
+    && previous.eventos.at(-1).utc === current.eventos[0].utc) {
+    const { giro, result, caida_marcada, cruces_00, ...draft } = state.spins.pop();
+    draft.eventos = draft.eventos.slice(0, -1);
+    draft.observacion = state.observation;
+    state.current = draft;
+  } else {
+    state.current = null;
+  }
+  persist();
+  render();
+}
+
+function newObservation() {
+  if (!state.current) return;
+  state.interrupted.push({ ...state.current, cerrada_utc: new Date().toISOString() });
+  state.current = null;
+  state.observation++;
+  persist();
+  render();
+}
+
+$('machine').value = state.machine;
+$('machine').addEventListener('input', () => {
+  state.machine = $('machine').value;
+  persist();
+  render();
+});
+
+for (const number of ['0', '00', ...Array.from({ length: 36 }, (_, i) => String(i + 1))]) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = number;
+  if (number === '0' || number === '00') button.className = 'zero';
+  button.addEventListener('click', () => recordNumber(number));
+  $('numbers').append(button);
+}
+
+$('turn').onclick = () => addMark('cruce_00');
+$('land').onclick = () => addMark('caida');
+$('undo').onclick = undo;
+$('reset').onclick = newObservation;
+$('export').onclick = () => {
+  const utc = new Date().toISOString();
+  const data = {
+    formato: 'ruletero-observador-rotor-2',
+    exportado_utc: utc,
+    referencia: 'cruce del 00 por una marca fija',
+    rueda: { tipo: 'americana', sentido_rotor: 'Horario', orden_fisico: wheel },
+    observacion_actual: state.observation,
+    giros: state.spins,
+    borrador: state.current,
+    observaciones_interrumpidas: state.interrupted,
+    ...(state.previousDraft ? { borrador_anterior: state.previousDraft } : {})
+  };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'RULETERO_rotor_' + utc.slice(0, 10) + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+render();
+</script>
+</body>
+</html>
